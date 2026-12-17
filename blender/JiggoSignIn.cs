@@ -73,6 +73,7 @@ internal sealed class JiggoAccount
     public string Scope { get; set; }
     public long ExpiresAt { get; set; }
     public bool Welcomed { get; set; }
+    public string PreferredModel { get; set; }
 
     public bool CanChat()
     {
@@ -160,6 +161,16 @@ internal sealed class JiggoSignIn
         Commit(settings.Accounts, account == null ? null : account.ClientId, settings.HostId);
     }
 
+    internal void PreferModel(string slug)
+    {
+        var account = Active;
+        if (account == null || account.PreferredModel == slug) return;
+        var prior = account.PreferredModel;
+        account.PreferredModel = slug;
+        try { Commit(settings.Accounts, settings.SelectedClient, settings.HostId); }
+        catch { account.PreferredModel = prior; throw; }
+    }
+
     internal void AcknowledgePlan()
     {
         var account = Active;
@@ -238,6 +249,7 @@ internal sealed class JiggoSignIn
                 throw new JiggoChatError("Für dieses Konto wurde eine andere Identität bestätigt.");
             var account = MakeAccount(response, clientId, subject, JiggoJson.Text(claims, "email"), null, idToken);
             account.Welcomed = existing != null && existing.Welcomed;
+            account.PreferredModel = existing == null ? null : existing.PreferredModel;
             ReplaceAccount(account);
             return account;
         }
@@ -364,7 +376,8 @@ internal sealed class JiggoSignIn
             RefreshToken = JiggoJson.Text(values, "refresh_token") ?? (previous == null ? null : previous.RefreshToken),
             Scope = JiggoJson.Text(values, "scope") ?? (previous == null ? null : previous.Scope),
             ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + seconds,
-            Welcomed = previous != null && previous.Welcomed
+            Welcomed = previous != null && previous.Welcomed,
+            PreferredModel = previous == null ? null : previous.PreferredModel
         };
     }
 
@@ -431,7 +444,8 @@ internal sealed class JiggoSignIn
     {
         ReplaceAccount(new JiggoAccount
         {
-            ClientId = account.ClientId, Subject = account.Subject, Email = account.Email, Welcomed = account.Welcomed
+            ClientId = account.ClientId, Subject = account.Subject, Email = account.Email,
+            Welcomed = account.Welcomed, PreferredModel = account.PreferredModel
         });
     }
 

@@ -39,6 +39,7 @@ $sources = @(
     'JiggoMotion.cs'
     'JiggoRig.cs'
     'JiggoChatWindow.cs'
+    'JiggoScreenCapture.cs'
     'JiggoSignIn.cs'
     'JiggoResponses.cs'
 ) | ForEach-Object { Join-Path $sourceDirectory $_ }

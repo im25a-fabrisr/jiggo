@@ -11,7 +11,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: System.Reflection.AssemblyFileVersion("0.6.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.6.2.0")]
 
 internal static class JiggoDesktop
 {
@@ -196,7 +196,7 @@ internal static class JiggoDesktop
             if (e.Key == Key.Escape)
             {
                 if (chat != null && chat.IsVisible)
-                    chat.Hide();
+                    chat.Dismiss();
                 else
                     window.Close();
             }

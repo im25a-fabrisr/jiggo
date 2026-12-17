@@ -28,6 +28,10 @@ Das [fertig exportierte Desktop-Modell](blender/jiggo-companion.model) ist im Re
 
 Wähle in der Sprechblase **Weiter mit ChatGPT** und bestätige die Freigabe im Browser. Jiggo verwendet die freigegebene ChatGPT-Anmeldung für einen eigenen Textchat. Die Unterhaltung liegt während der Sitzung im Arbeitsspeicher, und Windows schützt die gespeicherte Anmeldung für dein Benutzerkonto. [Offizieller Anmeldeweg](https://developers.openai.com/siwc/token-sharing-open-source)
 
+Über die **Modellauswahl** kannst du ein für dein Konto verfügbares Modell wählen. Jiggo merkt sich deine Auswahl. Wenn GPT-6 Luna verfügbar ist, ist es die sparsame Voreinstellung. [OpenAI-Modellübersicht](https://developers.openai.com/api/docs/models)
+
+**Bildschirm zeigen** nimmt ein einzelnes Bild eines ausgewählten Monitors auf. Du kannst die Vorschau vor dem Senden entfernen. Jiggo übermittelt sie mit der aktuellen Nachricht und hält den Screenshot währenddessen im Arbeitsspeicher.
+
 ## Das Modell bearbeiten
 
 Öffne [Jiggo.blend](assets/Jiggo.blend) in Blender 5.3. Die Modelltexturen sind in der Datei enthalten. Verwende nach Änderungen den [Desktop-Exporter](blender/export_desktop.py) und starte den Build erneut.

@@ -35,16 +35,21 @@ internal sealed class JiggoChatWindow : Window
     private readonly JiggoResponses responses;
     private readonly List<JiggoMessage> history = new List<JiggoMessage>();
     private readonly Border panel;
+    private readonly Border attachmentPanel;
     private readonly Polygon tail;
-    private readonly TextBlock headerState, loginHint, feedback, empty, placeholder, plan;
+    private readonly TextBlock headerState, loginHint, feedback, empty, placeholder, plan, modelLabel, attachmentLabel;
     private readonly StackPanel onboarding, transcript;
     private readonly ScrollViewer scroll;
-    private readonly Grid composer;
+    private readonly Grid composer, composerTools;
+    private readonly Image attachmentImage;
     private readonly TextBox editor;
-    private readonly Button connect, send, accountButton, newChat, usageButton;
+    private readonly Button connect, send, accountButton, newChat, usageButton, modelButton, screenButton, clearAttachment;
     private CancellationTokenSource operation;
+    private JiggoScreenshot attachment;
     private bool authorizing;
     private bool streaming;
+    private bool loadingModels;
+    private bool capturing;
     private bool closed;
     private bool positioning;
 
@@ -144,6 +149,55 @@ internal sealed class JiggoChatWindow : Window
         var bottom = new StackPanel();
         Grid.SetRow(bottom, 3);
         body.Children.Add(bottom);
+
+        composerTools = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+        composerTools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        composerTools.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        modelButton = MakeButton("", Input, Text);
+        modelButton.HorizontalContentAlignment = HorizontalAlignment.Left;
+        modelButton.Margin = new Thickness(0, 0, 7, 0);
+        modelLabel = Label("Modell wählen ▾", 12, Text, FontWeights.SemiBold);
+        modelLabel.TextWrapping = TextWrapping.NoWrap;
+        modelLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+        modelButton.Content = modelLabel;
+        composerTools.Children.Add(modelButton);
+        screenButton = MakeButton("Bildschirm zeigen", Input, Accent);
+        screenButton.ToolTip = "Ein Bildschirmfoto für die nächste Nachricht aufnehmen";
+        Grid.SetColumn(screenButton, 1);
+        composerTools.Children.Add(screenButton);
+        bottom.Children.Add(composerTools);
+
+        var attachmentContents = new DockPanel { LastChildFill = true };
+        attachmentImage = new Image
+        {
+            Width = 112, Height = 67, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(attachmentImage, Dock.Left);
+        attachmentContents.Children.Add(attachmentImage);
+        clearAttachment = MakeButton("×", Input, Text);
+        clearAttachment.ToolTip = "Screenshot entfernen";
+        AutomationProperties.SetName(clearAttachment, "Screenshot entfernen");
+        clearAttachment.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(clearAttachment, Dock.Right);
+        attachmentContents.Children.Add(clearAttachment);
+        var attachmentDetails = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        attachmentLabel = Label("", 12, Text, FontWeights.SemiBold);
+        attachmentDetails.Children.Add(attachmentLabel);
+        attachmentDetails.Children.Add(new TextBlock
+        {
+            Text = "Wird mit dieser Nachricht gesendet.", Foreground = Muted, FontSize = 11,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
+        });
+        attachmentContents.Children.Add(attachmentDetails);
+        attachmentPanel = new Border
+        {
+            Child = attachmentContents, Background = Input, BorderBrush = Edge, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11), Padding = new Thickness(6), Margin = new Thickness(0, 0, 0, 7),
+            Visibility = Visibility.Collapsed
+        };
+        bottom.Children.Add(attachmentPanel);
+
         composer = new Grid();
         composer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         composer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -205,13 +259,16 @@ internal sealed class JiggoChatWindow : Window
             }
         };
         editor.TextChanged += (sender, e) => UpdateComposer();
+        modelButton.Click += async (sender, e) => await ShowModels();
+        screenButton.Click += async (sender, e) => await ChooseScreen();
+        clearAttachment.Click += (sender, e) => { SetAttachment(null); Status(null); };
         accountButton.Click += (sender, e) => ShowAccounts();
         newChat.Click += (sender, e) => ClearChat();
         usageButton.Click += (sender, e) => Browse(Usage);
-        close.Click += (sender, e) => Hide();
+        close.Click += (sender, e) => Dismiss();
         PreviewKeyDown += (sender, e) =>
         {
-            if (e.Key == Key.Escape) { e.Handled = true; Hide(); }
+            if (e.Key == Key.Escape) { e.Handled = true; Dismiss(); }
         };
         if (avatar != null)
         {
@@ -234,7 +291,7 @@ internal sealed class JiggoChatWindow : Window
         Refresh();
     }
 
-    internal void Open()
+    internal async void Open()
     {
         if (closed)
             return;
@@ -243,7 +300,16 @@ internal sealed class JiggoChatWindow : Window
             Show();
         Activate();
         if (signIn.Active != null && signIn.Active.CanChat() && operation == null)
+        {
             editor.Focus();
+            await LoadModels(false);
+        }
+    }
+
+    internal void Dismiss()
+    {
+        SetAttachment(null);
+        Hide();
     }
 
     private void FollowAvatar(object sender, EventArgs e) { SchedulePosition(); }
@@ -299,10 +365,14 @@ internal sealed class JiggoChatWindow : Window
     {
         var active = signIn.Active;
         bool ready = active != null && active.CanChat();
+        bool idle = operation == null && !capturing;
+        var model = responses.SelectedModel;
         onboarding.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         scroll.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         empty.Visibility = ready && transcript.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         composer.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        composerTools.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        attachmentPanel.Visibility = ready && attachment != null ? Visibility.Visible : Visibility.Collapsed;
         headerState.Text = streaming ? "ChatGPT antwortet" : ready ? "Mit ChatGPT verbunden" : "Textchat";
         loginHint.Text = authorizing ? "Bestätige die Anmeldung im Browser." :
             active != null && !string.IsNullOrEmpty(active.AccessToken)
@@ -311,12 +381,17 @@ internal sealed class JiggoChatWindow : Window
         connect.Content = authorizing ? "Abbrechen" : "Weiter mit ChatGPT";
         AutomationProperties.SetName(connect, authorizing ? "Anmeldung abbrechen" : "Weiter mit ChatGPT");
         connect.IsEnabled = operation == null || authorizing;
-        accountButton.IsEnabled = operation == null;
-        newChat.IsEnabled = operation == null && history.Count > 0;
+        accountButton.IsEnabled = idle;
+        newChat.IsEnabled = idle && (history.Count > 0 || attachment != null || editor.Text.Length > 0);
+        modelLabel.Text = loadingModels ? "Modelle laden …" : (model == null ? "Modell wählen" : model.Name) + " ▾";
+        modelButton.ToolTip = model == null ? "Ein ChatGPT-Modell wählen" : "Aktuelles Modell · " + model.Name;
+        AutomationProperties.SetName(modelButton, model == null ? "Modell wählen" : "Modell wählen, aktuell " + model.Name);
+        modelButton.IsEnabled = idle;
+        screenButton.IsEnabled = idle && (model == null || model.AcceptsImages);
+        screenButton.Content = attachment == null ? "Bildschirm zeigen" : "Neue Aufnahme";
+        clearAttachment.IsEnabled = idle;
         usageButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         plan.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
-        plan.Text = ready && !string.IsNullOrEmpty(responses.ModelName)
-            ? "ChatGPT-Plan · " + responses.ModelName : "Nutzt deinen ChatGPT-Plan";
         UpdateComposer();
     }
 
@@ -325,7 +400,10 @@ internal sealed class JiggoChatWindow : Window
         bool hasInput = !string.IsNullOrWhiteSpace(editor.Text);
         placeholder.Visibility = editor.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         send.Content = streaming ? "Stopp" : "Senden";
-        send.IsEnabled = streaming || (operation == null && hasInput);
+        var model = responses.SelectedModel;
+        send.IsEnabled = streaming || (operation == null && !capturing && hasInput &&
+            (model != null || responses.Models.Count == 0) &&
+            (attachment == null || model == null || model.AcceptsImages));
         editor.IsReadOnly = streaming;
     }
 
@@ -377,14 +455,154 @@ internal sealed class JiggoChatWindow : Window
                 }
             }
         }
+        if (!closed && IsVisible) await LoadModels(false);
+    }
+
+    private async Task LoadModels(bool force)
+    {
+        var current = signIn.Active;
+        if (closed || capturing || operation != null || current == null || !current.CanChat() ||
+            (!force && responses.Models.Count > 0))
+            return;
+        using (var job = new CancellationTokenSource())
+        {
+            operation = job;
+            loadingModels = true;
+            Refresh();
+            try
+            {
+                await responses.LoadModelsAsync(job.Token);
+                if (!closed && responses.SelectedModel == null)
+                    Status("Das gespeicherte Modell ist nicht verfügbar. Wähle ein anderes Modell.", true);
+            }
+            catch (Exception error) { if (!closed) Status(Explain(error, "Modellauswahl"), true); }
+            finally
+            {
+                operation = null;
+                loadingModels = false;
+                if (!closed) Refresh();
+            }
+        }
+    }
+
+    private async Task ShowModels()
+    {
+        await LoadModels(false);
+        if (closed || !IsVisible || operation != null || responses.Models.Count == 0) return;
+        var selected = responses.SelectedModel;
+        var menu = new ContextMenu { PlacementTarget = modelButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+        foreach (var model in responses.Models)
+        {
+            string label = model.Name + (model.Slug == "gpt-6-luna" ? " · sparsam" : "");
+            var item = new MenuItem { Header = label, IsChecked = selected != null && selected.Slug == model.Slug };
+            item.Click += (sender, e) =>
+            {
+                try
+                {
+                    signIn.PreferModel(model.Slug);
+                    if (attachment != null && !model.AcceptsImages)
+                        Status("Dieses Modell kann keine Screenshots lesen. Wähle ein anderes Modell oder entferne das Bild.", true);
+                    else
+                        Status(null);
+                    Refresh();
+                }
+                catch (Exception error) { Status(Explain(error, "Modellauswahl"), true); }
+            };
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var reload = new MenuItem { Header = "Modellliste aktualisieren" };
+        reload.Click += async (sender, e) => await LoadModels(true);
+        menu.Items.Add(reload);
+        menu.IsOpen = true;
+    }
+
+    private async Task ChooseScreen()
+    {
+        if (capturing || operation != null) return;
+        try
+        {
+            var displays = JiggoScreenCapture.Displays();
+            if (displays.Count == 1)
+            {
+                await CaptureScreen(displays[0]);
+                return;
+            }
+            var menu = new ContextMenu
+            {
+                PlacementTarget = screenButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Top
+            };
+            foreach (var display in displays)
+            {
+                var item = new MenuItem
+                {
+                    Header = display.Label + " · " + display.Bounds.Width + " × " + display.Bounds.Height
+                };
+                item.Click += async (sender, e) =>
+                {
+                    menu.IsOpen = false;
+                    await CaptureScreen(display);
+                };
+                menu.Items.Add(item);
+            }
+            menu.IsOpen = true;
+        }
+        catch (Exception error) { if (!closed) Status(Explain(error, "Bildschirmaufnahme"), true); }
+    }
+
+    private async Task CaptureScreen(JiggoDisplay display)
+    {
+        if (closed || capturing || operation != null) return;
+        capturing = true;
+        double chatOpacity = Opacity;
+        double avatarOpacity = avatar == null ? 1 : avatar.Opacity;
+        Refresh();
+        try
+        {
+            Opacity = 0;
+            if (avatar != null) avatar.Opacity = 0;
+            await Task.Delay(150);
+            if (closed || !IsVisible) return;
+            var capture = await Task.Run(() => JiggoScreenCapture.Capture(display));
+            if (!closed && IsVisible)
+            {
+                SetAttachment(capture);
+                Status(null);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!closed) Status(Explain(error, "Bildschirmaufnahme"), true);
+        }
+        finally
+        {
+            capturing = false;
+            if (!closed)
+            {
+                Opacity = chatOpacity;
+                if (avatar != null) avatar.Opacity = avatarOpacity;
+                Refresh();
+                if (IsVisible) editor.Focus();
+            }
+        }
+    }
+
+    private void SetAttachment(JiggoScreenshot screenshot)
+    {
+        attachmentImage.Source = screenshot == null ? null : screenshot.MakeThumbnail();
+        attachment = screenshot;
+        attachmentLabel.Text = screenshot == null ? "" : screenshot.Label + " · " + screenshot.Width + " × " + screenshot.Height;
+        Refresh();
     }
 
     private async Task SendMessage()
     {
         string message = editor.Text.Trim();
         var account = signIn.Active;
-        if (operation != null || message.Length == 0 || account == null || !account.CanChat())
+        if (operation != null || capturing || message.Length == 0 || account == null || !account.CanChat())
             return;
+        var screenshot = attachment;
+        if (screenshot != null && responses.SelectedModel != null && !responses.SelectedModel.AcceptsImages) return;
         using (var job = new CancellationTokenSource())
         {
             operation = job;
@@ -393,7 +611,7 @@ internal sealed class JiggoChatWindow : Window
             editor.Clear();
             var user = new JiggoMessage("user", message);
             var text = new StringBuilder();
-            var userBubble = AddMessage(message, true);
+            var userBubble = AddMessage(message + (screenshot == null ? "" : "\n\n" + screenshot.Label + " angehängt"), true);
             var assistantBubble = AddMessage("…", false);
             var target = (TextBox)assistantBubble.Child;
             var flush = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
@@ -411,11 +629,13 @@ internal sealed class JiggoChatWindow : Window
             Refresh();
             try
             {
-                string answer = await responses.SendAsync(history.Concat(new[] { user }), progress, job.Token);
+                string answer = await responses.SendAsync(history.Concat(new[] { user }),
+                    screenshot == null ? null : screenshot.Jpeg, progress, job.Token);
                 if (closed) return;
                 ShowStream(target, answer);
                 history.Add(user);
                 history.Add(new JiggoMessage("assistant", answer));
+                SetAttachment(null);
             }
             catch (Exception error)
             {
@@ -425,6 +645,7 @@ internal sealed class JiggoChatWindow : Window
                     ShowStream(target, text.ToString());
                     history.Add(user);
                     history.Add(new JiggoMessage("assistant", text.ToString()));
+                    SetAttachment(null);
                     Status("Antwort gestoppt.");
                 }
                 else
@@ -432,6 +653,7 @@ internal sealed class JiggoChatWindow : Window
                     transcript.Children.Remove(userBubble);
                     transcript.Children.Remove(assistantBubble);
                     editor.Text = message;
+                    if (job.IsCancellationRequested) SetAttachment(null);
                     Status(job.IsCancellationRequested ? "Antwort gestoppt." : Explain(error, "Antwort"), !job.IsCancellationRequested);
                 }
             }
@@ -484,13 +706,14 @@ internal sealed class JiggoChatWindow : Window
             string email = string.IsNullOrWhiteSpace(account.Email) ? "ChatGPT-Konto" : account.Email;
             string suffix = account.ClientId.Length > 5 ? account.ClientId.Substring(account.ClientId.Length - 5) : account.ClientId;
             var item = new MenuItem { Header = email + " · " + suffix, IsChecked = current != null && account.ClientId == current.ClientId };
-            item.Click += (sender, e) =>
+            item.Click += async (sender, e) =>
             {
                 try
                 {
                     signIn.Select(account);
                     if (current == null || account.ClientId != current.ClientId) ClearChat();
                     Refresh();
+                    await LoadModels(false);
                 }
                 catch (Exception error) { Status(Explain(error, "Kontowechsel"), true); }
             };
@@ -549,7 +772,7 @@ internal sealed class JiggoChatWindow : Window
         history.Clear();
         transcript.Children.Clear();
         editor.Clear();
-        responses.ResetModel();
+        SetAttachment(null);
         Status(null);
         Refresh();
     }
@@ -583,7 +806,9 @@ internal sealed class JiggoChatWindow : Window
             }
         }
         if (error is IOException || error is HttpRequestException) return "Die Verbindung zu ChatGPT wurde unterbrochen.";
-        if (error is System.ComponentModel.Win32Exception) return "Der Browser konnte nicht geöffnet werden.";
+        if (error is System.ComponentModel.Win32Exception)
+            return action == "Bildschirmaufnahme" ? "Windows konnte den ausgewählten Bildschirm nicht aufnehmen." :
+                                                   "Der Browser konnte nicht geöffnet werden.";
         return action + " konnte nicht abgeschlossen werden. Versuche es erneut.";
     }
 
