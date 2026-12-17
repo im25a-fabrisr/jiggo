@@ -12,7 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: System.Reflection.AssemblyFileVersion("0.6.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.6.4.0")]
 
 internal static class JiggoDesktop
 {
@@ -152,16 +152,6 @@ internal static class JiggoDesktop
             ShowInTaskbar = false,
             ShowActivated = false
         };
-        var area = SystemParameters.WorkArea;
-        Action<double> moveHorizontally = left =>
-            window.Left = Math.Max(area.Left, Math.Min(left, area.Right - window.Width));
-        Action<double> dockToTaskbar = left =>
-        {
-            window.Top = area.Bottom - window.Height;
-            moveHorizontally(left);
-        };
-        dockToTaskbar(area.Right - window.Width - 18);
-
         Action groundFeet = () => motion.StandOnTaskbar(rig, figure.RenderSize);
         figure.SizeChanged += (sender, e) => groundFeet();
         motion.FrameUpdated += () =>
@@ -176,10 +166,11 @@ internal static class JiggoDesktop
                 chat = new JiggoChatWindow(window);
             chat.Open();
         };
-        var pointer = new JiggoPointer(window, motion, rig, moveHorizontally, openChat);
+        var pointer = new JiggoPointer(window, motion, rig, openChat);
+        pointer.DockToTaskbar(SystemParameters.WorkArea.Right - window.Width - 18);
         window.MouseWheel += (sender, e) =>
         {
-            if (pointer.IsDragging)
+            if (pointer.IsHeld)
                 return;
             if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
             {
@@ -187,7 +178,7 @@ internal static class JiggoDesktop
                 double left = window.Left + (window.Width - width) / 2;
                 window.Width = width;
                 window.Height = width * AspectHeight;
-                dockToTaskbar(left);
+                pointer.DockToTaskbar(left);
             }
             else
             {
@@ -222,10 +213,8 @@ internal static class JiggoDesktop
         };
         PropertyChangedEventHandler onWorkAreaChanged = (sender, e) =>
         {
-            if (e.PropertyName != "WorkArea")
-                return;
-            area = SystemParameters.WorkArea;
-            dockToTaskbar(window.Left);
+            if (e.PropertyName == "WorkArea" && !pointer.IsHeld)
+                pointer.DockToTaskbar(window.Left);
         };
         SystemParameters.StaticPropertyChanged += onWorkAreaChanged;
         try { window.ShowDialog(); }

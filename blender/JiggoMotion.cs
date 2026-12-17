@@ -18,7 +18,7 @@ internal sealed class JiggoMotion : IDisposable
     private readonly Spring legSpring = new Spring();
     private readonly Stopwatch clock = new Stopwatch();
     private Vector hoverTilt;
-    private double dragTilt;
+    private Vector dragTilt;
     private bool hovering;
     private bool dragging;
     private bool rendering;
@@ -117,7 +117,7 @@ internal sealed class JiggoMotion : IDisposable
         StartRendering();
     }
 
-    public void Drag(double pixelsPerSecond)
+    public void Drag(Vector pixelsPerSecond)
     {
         if (!dragging)
         {
@@ -127,7 +127,8 @@ internal sealed class JiggoMotion : IDisposable
         }
         dragging = true;
         reachTime = 0;
-        dragTilt = Clamp(pixelsPerSecond * 0.009, 8);
+        dragTilt = new Vector(Clamp(pixelsPerSecond.X * 0.009, 8),
+                              Clamp(-pixelsPerSecond.Y * 0.006, 5));
         StartRendering();
     }
 
@@ -136,7 +137,7 @@ internal sealed class JiggoMotion : IDisposable
         if (dragging)
             catchTime = 0;
         dragging = false;
-        dragTilt = 0;
+        dragTilt = new Vector();
         StartRendering();
     }
 
@@ -165,12 +166,13 @@ internal sealed class JiggoMotion : IDisposable
         while (remaining > 0)
         {
             double step = Math.Min(remaining, 0.008);
-            rollSpring.Advance(dragging ? dragTilt : hoverTilt.X, step, 0.014);
-            pitchSpring.Advance(dragging ? 0 : hoverTilt.Y, step, 0.014);
+            Vector tilt = dragging ? dragTilt : hoverTilt;
+            rollSpring.Advance(tilt.X, step, 0.014);
+            pitchSpring.Advance(tilt.Y, step, 0.014);
             reachSpring.Advance(reachTime > 0 ? 1 : 0, step, 0.001);
             pullSpring.Advance(dragging ? 1 : 0, step, 0.001);
             swingPhase = (swingPhase + 6.1 * step) % (2 * Math.PI);
-            var legTarget = dragging ? 0.67 * Math.Sin(swingPhase) + 0.055 * dragTilt : 0;
+            var legTarget = dragging ? 0.67 * Math.Sin(swingPhase) + 0.055 * dragTilt.X : 0;
             legSpring.Advance(legTarget, step, 0.002);
             reachTime = Math.Max(0, reachTime - step);
             if (catchTime >= 0)
@@ -197,7 +199,7 @@ internal sealed class JiggoMotion : IDisposable
         return !dragging && catchTime < 0
             && rollSpring.IsAtRest(hoverTilt.X, 0.014)
             && pitchSpring.IsAtRest(hoverTilt.Y, 0.014)
-            && Math.Abs(dragTilt) < 0.01
+            && dragTilt.LengthSquared < 0.0001
             && reachTime == 0 && reachSpring.IsAtRest(0, 0.001)
             && pullSpring.IsAtRest(0, 0.001) && legSpring.IsAtRest(0, 0.002);
     }
@@ -256,26 +258,27 @@ internal sealed class JiggoPointer
     private readonly Window window;
     private readonly JiggoMotion motion;
     private readonly JiggoRig rig;
-    private readonly Action<double> moveHorizontally;
     private readonly Action onClick;
     private readonly Stopwatch dragClock = new Stopwatch();
+    private readonly Stopwatch landingClock = new Stopwatch();
     private Point pressScreen;
     private Point pressLocal;
-    private double windowOriginX;
-    private double lastOffsetX;
+    private Point windowOrigin;
+    private Vector lastOffset;
     private double lastMove;
+    private Point landingStart;
+    private Point landingTarget;
+    private double landingSeconds;
     private bool dragging;
     private bool pressed;
-    private bool movedSincePress;
 
-    public bool IsDragging { get { return dragging; } }
+    public bool IsHeld { get { return pressed; } }
 
-    public JiggoPointer(Window window, JiggoMotion motion, JiggoRig rig, Action<double> moveHorizontally, Action onClick)
+    public JiggoPointer(Window window, JiggoMotion motion, JiggoRig rig, Action onClick)
     {
         this.window = window;
         this.motion = motion;
         this.rig = rig;
-        this.moveHorizontally = moveHorizontally;
         this.onClick = onClick;
         window.MouseEnter += (sender, e) => UpdateHover(e);
         window.MouseLeave += (sender, e) => motion.Leave();
@@ -283,7 +286,31 @@ internal sealed class JiggoPointer
         window.MouseMove += Move;
         window.MouseLeftButtonUp += Release;
         window.LostMouseCapture += (sender, e) => Finish();
+        window.Closed += (sender, e) =>
+        {
+            pressed = false;
+            StopLanding();
+        };
         motion.FrameUpdated += UpdateDragAnchor;
+    }
+
+    public void DockToTaskbar(double left)
+    {
+        StopLanding();
+        PlaceAt(TaskbarPosition(left));
+    }
+
+    private Point TaskbarPosition(double left)
+    {
+        var area = SystemParameters.WorkArea;
+        return new Point(Math.Max(area.Left, Math.Min(left, area.Right - window.Width)),
+                         area.Bottom - window.Height);
+    }
+
+    private void PlaceAt(Point position)
+    {
+        window.Left = position.X;
+        window.Top = position.Y;
     }
 
     private void UpdateHover(MouseEventArgs e)
@@ -297,16 +324,21 @@ internal sealed class JiggoPointer
         if (!window.CaptureMouse())
             return;
 
-        pressLocal = e.GetPosition(window);
+        BeginHold(e.GetPosition(window));
+        e.Handled = true;
+    }
+
+    private void BeginHold(Point point)
+    {
+        StopLanding();
+        pressLocal = point;
         pressScreen = window.PointToScreen(pressLocal);
-        windowOriginX = window.Left;
-        lastOffsetX = 0;
+        windowOrigin = new Point(window.Left, window.Top);
+        lastOffset = new Vector();
         lastMove = 0;
         dragging = false;
         pressed = true;
-        movedSincePress = false;
         dragClock.Restart();
-        e.Handled = true;
     }
 
     private void Move(object sender, MouseEventArgs e)
@@ -322,26 +354,31 @@ internal sealed class JiggoPointer
             return;
         }
 
-        Vector deviceOffset = window.PointToScreen(e.GetPosition(window)) - pressScreen;
+        if (ContinueDrag(e.GetPosition(window)))
+            e.Handled = true;
+    }
+
+    private bool ContinueDrag(Point point)
+    {
         var source = PresentationSource.FromVisual(window);
         if (source == null)
-            return;
+            return false;
+        Vector deviceOffset = window.PointToScreen(point) - pressScreen;
         Vector offset = source.CompositionTarget.TransformFromDevice.Transform(deviceOffset);
-        movedSincePress |= offset.LengthSquared >= DragThreshold * DragThreshold;
-        if (!dragging && Math.Abs(offset.X) < DragThreshold)
-            return;
+        if (!dragging && offset.LengthSquared < DragThreshold * DragThreshold)
+            return false;
 
-        double step = offset.X - lastOffsetX;
-        if (Math.Abs(step) < 0.22)
-            return;
+        Vector step = offset - lastOffset;
+        if (step.LengthSquared < 0.05)
+            return false;
 
         dragging = true;
         double now = dragClock.Elapsed.TotalSeconds;
         motion.Drag(step / Math.Max(0.016, now - lastMove));
-        lastOffsetX = offset.X;
+        lastOffset = offset;
         lastMove = now;
         UpdateDragAnchor();
-        e.Handled = true;
+        return true;
     }
 
     private void UpdateDragAnchor()
@@ -350,13 +387,15 @@ internal sealed class JiggoPointer
             return;
         var viewport = window.RenderSize;
         var grip = motion.TransformPoint(rig.GripPoint(viewport), viewport);
-        double anchorOffset = (pressLocal.X - grip.X) * motion.Pull;
-        moveHorizontally(windowOriginX + lastOffsetX + anchorOffset);
+        var anchorOffset = (pressLocal - grip) * motion.Pull;
+        PlaceAt(windowOrigin + lastOffset + anchorOffset);
     }
 
     private void Release(object sender, MouseButtonEventArgs e)
     {
-        bool tap = pressed && !movedSincePress;
+        if (pressed)
+            ContinueDrag(e.GetPosition(window));
+        bool tap = pressed && !dragging;
         Finish();
         if (tap)
         {
@@ -378,7 +417,46 @@ internal sealed class JiggoPointer
         if (window.IsMouseCaptured)
             window.ReleaseMouseCapture();
         motion.Release();
+        StartLanding();
         if (!window.IsMouseOver)
             motion.Leave();
+    }
+
+    private void StartLanding()
+    {
+        landingStart = new Point(window.Left, window.Top);
+        landingTarget = TaskbarPosition(landingStart.X);
+        double distance = (landingTarget - landingStart).Length;
+        if (distance <= 2)
+        {
+            PlaceAt(landingTarget);
+            return;
+        }
+
+        landingSeconds = Math.Max(0.10, Math.Min(0.44, Math.Sqrt(distance / 2400)));
+        landingClock.Restart();
+        CompositionTarget.Rendering += Land;
+    }
+
+    private void Land(object sender, EventArgs e)
+    {
+        double elapsed = landingClock.Elapsed.TotalSeconds / landingSeconds;
+        if (elapsed >= 1)
+        {
+            PlaceAt(landingTarget);
+            StopLanding();
+            return;
+        }
+
+        double progress = elapsed * elapsed;
+        PlaceAt(landingStart + (landingTarget - landingStart) * progress);
+    }
+
+    private void StopLanding()
+    {
+        if (!landingClock.IsRunning)
+            return;
+        CompositionTarget.Rendering -= Land;
+        landingClock.Stop();
     }
 }
