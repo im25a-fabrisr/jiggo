@@ -1,0 +1,40 @@
+# Jiggo
+
+Jiggo ist ein kleiner 3D-Begleiter für den Windows-Desktop. Du kannst die Figur drehen, an ihrer Kapuze über den Desktop ziehen und durch Anklicken einen Textchat öffnen.
+
+![Jiggo mit geöffnetem Chatfenster](Jiggo%20Chat.png)
+
+## Starten
+
+Auf Windows 11 mit .NET Framework 4.8 kannst du Jiggo in PowerShell bauen und starten.
+
+```powershell
+.\build.ps1
+.\build\Jiggo.exe
+```
+
+Das [fertig exportierte Desktop-Modell](blender/jiggo-companion.model) ist im Repository enthalten.
+
+## Bedienung
+
+| Eingabe | Wirkung |
+| --- | --- |
+| Klick | Öffnet die Sprechblase. |
+| Linke Maustaste halten und ziehen | Trägt Jiggo an seiner Kapuze. Seine Beine baumeln leicht. |
+| Mausrad | Dreht die Figur. |
+| Strg und Mausrad | Ändert die Größe. |
+| Rechtsklick | Öffnet das Menü. Dort lässt sich Jiggo beenden. |
+| Esc im Chat | Schließt die Sprechblase. |
+
+Wähle in der Sprechblase **Weiter mit ChatGPT** und bestätige die Freigabe im Browser. Jiggo verwendet die freigegebene ChatGPT-Anmeldung für einen eigenen Textchat. Die Unterhaltung liegt während der Sitzung im Arbeitsspeicher, und Windows schützt die gespeicherte Anmeldung für dein Benutzerkonto. [Offizieller Anmeldeweg](https://developers.openai.com/siwc/token-sharing-open-source)
+
+## Das Modell bearbeiten
+
+Öffne [Jiggo.blend](assets/Jiggo.blend) in Blender 5.3. Die Modelltexturen sind in der Datei enthalten. Verwende nach Änderungen den [Desktop-Exporter](blender/export_desktop.py) und starte den Build erneut.
+
+```powershell
+blender -b .\assets\Jiggo.blend --python-exit-code 1 --python .\blender\export_desktop.py -- --companion
+.\build.ps1
+```
+
+Die Animationen und die Chat-Sprechblase sitzen im [Desktop-Code](blender/). Der [Bauplan](jiggo-bauplan.md) dokumentiert die weiteren Projektideen.

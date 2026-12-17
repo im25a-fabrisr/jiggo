@@ -1,0 +1,36 @@
+# Lokale Referenzen und frühere Versionen
+/aussehen/
+/animationen/
+/Jiggo.blend
+/Jiggo.obj
+/Jiggo.mtl
+/Jiggo.cs
+/Vorschau.png
+
+# Laufzeitmodelle älterer Desktop-Betas
+/blender/*.model
+!/blender/jiggo-companion.model
+
+# Builds, Render-Zwischenschritte und Protokolle
+/build/
+*.exe
+*.pdb
+*.blend1
+*.blend2
+*.tmp
+*.tmp.*
+*.log
+/blender/*.png
+/blender/launch-*.txt
+__pycache__/
+Thumbs.db
+Desktop.ini
+
+# Lokale Zugangsdaten
+.env
+.env.*
+accounts.dat
+*.pem
+*.key
+*.pfx
+*.p12
