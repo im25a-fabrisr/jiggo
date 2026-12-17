@@ -1,6 +1,6 @@
 # Jiggo
 
-Jiggo ist ein kleiner 3D-Begleiter für den Windows-Desktop. Du kannst die Figur drehen, an ihrer Kapuze über den Desktop ziehen und durch Anklicken einen Textchat öffnen.
+Jiggo ist ein kleiner 3D-Begleiter für den Windows-Desktop. Er steht auf der Taskleiste des Hauptbildschirms. Du kannst ihn drehen, seitlich verschieben und durch Anklicken einen Textchat öffnen.
 
 ![Jiggo mit geöffnetem Chatfenster](Jiggo%20Chat.png)
 
@@ -20,9 +20,9 @@ Das [fertig exportierte Desktop-Modell](blender/jiggo-companion.model) ist im Re
 | Eingabe | Wirkung |
 | --- | --- |
 | Klick | Öffnet die Sprechblase. |
-| Linke Maustaste halten und ziehen | Trägt Jiggo an seiner Kapuze. Seine Beine baumeln leicht. |
+| Linke Maustaste halten und ziehen | Verschiebt Jiggo an seiner Kapuze nach links oder rechts. Seine Beine baumeln leicht. |
 | Mausrad | Dreht die Figur. |
-| Strg und Mausrad | Ändert die Größe. |
+| Strg und Mausrad | Ändert die Größe. Seine Füße bleiben auf Höhe der Taskleiste. |
 | Rechtsklick | Öffnet das Menü. Dort lässt sich Jiggo beenden. |
 | Esc im Chat | Schließt die Sprechblase. |
 

@@ -6,23 +6,23 @@ using System.Windows.Media;
 
 internal sealed class JiggoMotion : IDisposable
 {
+    public static readonly Point TransformOrigin = new Point(0.5, 0.53);
+
     private readonly ScaleTransform pitch = new ScaleTransform();
     private readonly RotateTransform roll = new RotateTransform();
-    private readonly TranslateTransform lift = new TranslateTransform();
+    private readonly TranslateTransform floorOffset = new TranslateTransform();
     private readonly Spring pitchSpring = new Spring();
     private readonly Spring rollSpring = new Spring();
-    private readonly Spring liftSpring = new Spring();
     private readonly Spring reachSpring = new Spring();
     private readonly Spring pullSpring = new Spring();
     private readonly Spring legSpring = new Spring();
     private readonly Stopwatch clock = new Stopwatch();
     private Vector hoverTilt;
-    private Vector dragTilt;
+    private double dragTilt;
     private bool hovering;
     private bool dragging;
     private bool rendering;
     private double lastFrame;
-    private double viewportHeight = 244;
     private double reachTime;
     private double swingPhase;
     private double catchTime = -1;
@@ -60,13 +60,30 @@ internal sealed class JiggoMotion : IDisposable
         Transform = new TransformGroup();
         Transform.Children.Add(pitch);
         Transform.Children.Add(roll);
-        Transform.Children.Add(lift);
+        Transform.Children.Add(floorOffset);
     }
 
-    public void Resize(double height)
+    public void StandOnTaskbar(JiggoRig rig, Size viewport)
     {
-        viewportHeight = Math.Max(1, height);
-        UpdateTransform();
+        if (viewport.Width <= 0 || viewport.Height <= 0)
+            return;
+        Matrix tilt = pitch.Value;
+        tilt.Append(roll.Value);
+        floorOffset.Y = rig.TaskbarOffset(viewport, AroundFigureOrigin(tilt, viewport));
+    }
+
+    public Point TransformPoint(Point point, Size viewport)
+    {
+        return AroundFigureOrigin(Transform.Value, viewport).Transform(point);
+    }
+
+    private static Matrix AroundFigureOrigin(Matrix transform, Size viewport)
+    {
+        double x = viewport.Width * TransformOrigin.X;
+        double y = viewport.Height * TransformOrigin.Y;
+        transform.TranslatePrepend(-x, -y);
+        transform.Translate(x, y);
+        return transform;
     }
 
     public void Hover(Point point, Size viewport)
@@ -78,7 +95,6 @@ internal sealed class JiggoMotion : IDisposable
         {
             rollSpring.Velocity += 23 * horizontal;
             pitchSpring.Velocity += 20;
-            liftSpring.Velocity -= 0.23;
         }
         hovering = true;
         StartRendering();
@@ -101,7 +117,7 @@ internal sealed class JiggoMotion : IDisposable
         StartRendering();
     }
 
-    public void Drag(Vector pixelsPerSecond)
+    public void Drag(double pixelsPerSecond)
     {
         if (!dragging)
         {
@@ -111,8 +127,7 @@ internal sealed class JiggoMotion : IDisposable
         }
         dragging = true;
         reachTime = 0;
-        dragTilt = new Vector(Clamp(pixelsPerSecond.X * 0.009, 8),
-                              Clamp(-pixelsPerSecond.Y * 0.006, 5));
+        dragTilt = Clamp(pixelsPerSecond * 0.009, 8);
         StartRendering();
     }
 
@@ -121,7 +136,7 @@ internal sealed class JiggoMotion : IDisposable
         if (dragging)
             catchTime = 0;
         dragging = false;
-        dragTilt = new Vector();
+        dragTilt = 0;
         StartRendering();
     }
 
@@ -150,14 +165,12 @@ internal sealed class JiggoMotion : IDisposable
         while (remaining > 0)
         {
             double step = Math.Min(remaining, 0.008);
-            Vector tilt = dragging ? dragTilt : hoverTilt;
-            rollSpring.Advance(tilt.X, step, 0.014);
-            pitchSpring.Advance(tilt.Y, step, 0.014);
-            liftSpring.Advance(dragging ? 0.010 : 0, step, 0.0003);
+            rollSpring.Advance(dragging ? dragTilt : hoverTilt.X, step, 0.014);
+            pitchSpring.Advance(dragging ? 0 : hoverTilt.Y, step, 0.014);
             reachSpring.Advance(reachTime > 0 ? 1 : 0, step, 0.001);
             pullSpring.Advance(dragging ? 1 : 0, step, 0.001);
             swingPhase = (swingPhase + 6.1 * step) % (2 * Math.PI);
-            var legTarget = dragging ? 0.67 * Math.Sin(swingPhase) + 0.055 * dragTilt.X : 0;
+            var legTarget = dragging ? 0.67 * Math.Sin(swingPhase) + 0.055 * dragTilt : 0;
             legSpring.Advance(legTarget, step, 0.002);
             reachTime = Math.Max(0, reachTime - step);
             if (catchTime >= 0)
@@ -181,12 +194,10 @@ internal sealed class JiggoMotion : IDisposable
         if (handlers != null)
             handlers();
 
-        Vector target = dragging ? dragTilt : hoverTilt;
         return !dragging && catchTime < 0
-            && rollSpring.IsAtRest(target.X, 0.014)
-            && pitchSpring.IsAtRest(target.Y, 0.014)
-            && liftSpring.IsAtRest(dragging ? 0.010 : 0, 0.0003)
-            && dragTilt.LengthSquared < 0.0001
+            && rollSpring.IsAtRest(hoverTilt.X, 0.014)
+            && pitchSpring.IsAtRest(hoverTilt.Y, 0.014)
+            && Math.Abs(dragTilt) < 0.01
             && reachTime == 0 && reachSpring.IsAtRest(0, 0.001)
             && pullSpring.IsAtRest(0, 0.001) && legSpring.IsAtRest(0, 0.002);
     }
@@ -196,7 +207,6 @@ internal sealed class JiggoMotion : IDisposable
         // Animate the cached figure when the camera angle has not changed.
         roll.Angle = -rollSpring.Position;
         pitch.ScaleY = 1 - 0.0065 * Math.Abs(pitchSpring.Position) + 0.007 * Pull;
-        lift.Y = (-liftSpring.Position / 2.24 + 0.0015 * pitchSpring.Position) * viewportHeight;
     }
 
     public void Dispose()
@@ -246,23 +256,26 @@ internal sealed class JiggoPointer
     private readonly Window window;
     private readonly JiggoMotion motion;
     private readonly JiggoRig rig;
+    private readonly Action<double> moveHorizontally;
     private readonly Action onClick;
     private readonly Stopwatch dragClock = new Stopwatch();
     private Point pressScreen;
     private Point pressLocal;
-    private Point windowOrigin;
-    private Vector lastOffset;
+    private double windowOriginX;
+    private double lastOffsetX;
     private double lastMove;
     private bool dragging;
     private bool pressed;
+    private bool movedSincePress;
 
     public bool IsDragging { get { return dragging; } }
 
-    public JiggoPointer(Window window, JiggoMotion motion, JiggoRig rig, Action onClick)
+    public JiggoPointer(Window window, JiggoMotion motion, JiggoRig rig, Action<double> moveHorizontally, Action onClick)
     {
         this.window = window;
         this.motion = motion;
         this.rig = rig;
+        this.moveHorizontally = moveHorizontally;
         this.onClick = onClick;
         window.MouseEnter += (sender, e) => UpdateHover(e);
         window.MouseLeave += (sender, e) => motion.Leave();
@@ -286,11 +299,12 @@ internal sealed class JiggoPointer
 
         pressLocal = e.GetPosition(window);
         pressScreen = window.PointToScreen(pressLocal);
-        windowOrigin = new Point(window.Left, window.Top);
-        lastOffset = new Vector();
+        windowOriginX = window.Left;
+        lastOffsetX = 0;
         lastMove = 0;
         dragging = false;
         pressed = true;
+        movedSincePress = false;
         dragClock.Restart();
         e.Handled = true;
     }
@@ -313,17 +327,18 @@ internal sealed class JiggoPointer
         if (source == null)
             return;
         Vector offset = source.CompositionTarget.TransformFromDevice.Transform(deviceOffset);
-        if (!dragging && offset.LengthSquared < DragThreshold * DragThreshold)
+        movedSincePress |= offset.LengthSquared >= DragThreshold * DragThreshold;
+        if (!dragging && Math.Abs(offset.X) < DragThreshold)
             return;
 
-        Vector step = offset - lastOffset;
-        if (step.LengthSquared < 0.05)
+        double step = offset.X - lastOffsetX;
+        if (Math.Abs(step) < 0.22)
             return;
 
         dragging = true;
         double now = dragClock.Elapsed.TotalSeconds;
         motion.Drag(step / Math.Max(0.016, now - lastMove));
-        lastOffset = offset;
+        lastOffsetX = offset.X;
         lastMove = now;
         UpdateDragAnchor();
         e.Handled = true;
@@ -334,18 +349,14 @@ internal sealed class JiggoPointer
         if (!dragging)
             return;
         var viewport = window.RenderSize;
-        var grip = rig.GripPoint(viewport);
-        var center = new Point(viewport.Width * 0.5, viewport.Height * 0.53);
-        var localGrip = new Point(grip.X - center.X, grip.Y - center.Y);
-        grip = motion.Transform.Transform(localGrip) + new Vector(center.X, center.Y);
-        var anchorOffset = (pressLocal - grip) * motion.Pull;
-        window.Left = windowOrigin.X + lastOffset.X + anchorOffset.X;
-        window.Top = windowOrigin.Y + lastOffset.Y + anchorOffset.Y;
+        var grip = motion.TransformPoint(rig.GripPoint(viewport), viewport);
+        double anchorOffset = (pressLocal.X - grip.X) * motion.Pull;
+        moveHorizontally(windowOriginX + lastOffsetX + anchorOffset);
     }
 
     private void Release(object sender, MouseButtonEventArgs e)
     {
-        bool tap = pressed && !dragging;
+        bool tap = pressed && !movedSincePress;
         Finish();
         if (tap)
         {

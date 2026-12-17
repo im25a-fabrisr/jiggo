@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -11,7 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: System.Reflection.AssemblyFileVersion("0.6.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.6.3.0")]
 
 internal static class JiggoDesktop
 {
@@ -93,7 +94,8 @@ internal static class JiggoDesktop
         scene.Children.Add(rig.Model);
         var view = new Viewport3D
         {
-            Camera = new OrthographicCamera(new Point3D(0, 0.10, 5), new Vector3D(0, -0.02, -1),
+            Camera = new OrthographicCamera(new Point3D(0, 5 * JiggoRig.CameraTilt, 5),
+                                            new Vector3D(0, -JiggoRig.CameraTilt, -1),
                                             new Vector3D(0, 1, 0), JiggoRig.CameraWidth)
             {
                 NearPlaneDistance = 1,
@@ -109,11 +111,10 @@ internal static class JiggoDesktop
         var figure = new Grid
         {
             CacheMode = new BitmapCache(),
-            RenderTransformOrigin = new Point(0.5, 0.53),
+            RenderTransformOrigin = JiggoMotion.TransformOrigin,
             RenderTransform = motion.Transform
         };
         figure.Children.Add(view);
-        figure.SizeChanged += (sender, e) => motion.Resize(e.NewSize.Height);
         return figure;
     }
 
@@ -136,6 +137,7 @@ internal static class JiggoDesktop
 
     private static void ShowOverlay(Viewport3D view, JiggoRig rig, JiggoMotion motion)
     {
+        var figure = CreateFigure(view, motion);
         var window = new Window
         {
             Title = "Jiggo Beta 6",
@@ -146,15 +148,27 @@ internal static class JiggoDesktop
             ResizeMode = ResizeMode.NoResize,
             Width = 143,
             Height = 143 * AspectHeight,
-            Content = CreateFigure(view, motion),
+            Content = figure,
             ShowInTaskbar = false,
             ShowActivated = false
         };
         var area = SystemParameters.WorkArea;
-        window.Left = area.Right - window.Width - 18;
-        window.Top = area.Bottom - window.Height - 6;
+        Action<double> moveHorizontally = left =>
+            window.Left = Math.Max(area.Left, Math.Min(left, area.Right - window.Width));
+        Action<double> dockToTaskbar = left =>
+        {
+            window.Top = area.Bottom - window.Height;
+            moveHorizontally(left);
+        };
+        dockToTaskbar(area.Right - window.Width - 18);
 
-        motion.FrameUpdated += () => rig.Pose(motion.Reach, motion.Pull, motion.LegSwing, motion.PropGap, motion.CatchReach);
+        Action groundFeet = () => motion.StandOnTaskbar(rig, figure.RenderSize);
+        figure.SizeChanged += (sender, e) => groundFeet();
+        motion.FrameUpdated += () =>
+        {
+            rig.Pose(motion.Reach, motion.Pull, motion.LegSwing, motion.PropGap, motion.CatchReach);
+            groundFeet();
+        };
         JiggoChatWindow chat = null;
         Action openChat = () =>
         {
@@ -162,7 +176,7 @@ internal static class JiggoDesktop
                 chat = new JiggoChatWindow(window);
             chat.Open();
         };
-        var pointer = new JiggoPointer(window, motion, rig, openChat);
+        var pointer = new JiggoPointer(window, motion, rig, moveHorizontally, openChat);
         window.MouseWheel += (sender, e) =>
         {
             if (pointer.IsDragging)
@@ -170,14 +184,15 @@ internal static class JiggoDesktop
             if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
             {
                 var width = Math.Min(420, Math.Max(84, window.Width + e.Delta * 0.15));
-                window.Left += (window.Width - width) / 2;
-                window.Top += window.Height - width * AspectHeight;
+                double left = window.Left + (window.Width - width) / 2;
                 window.Width = width;
                 window.Height = width * AspectHeight;
+                dockToTaskbar(left);
             }
             else
             {
                 rig.Turn(e.Delta / 8.0);
+                groundFeet();
             }
         };
         var menu = new ContextMenu();
@@ -185,7 +200,11 @@ internal static class JiggoDesktop
         chatItem.Click += (sender, e) => openChat();
         menu.Items.Add(chatItem);
         var front = new MenuItem { Header = "Von vorne" };
-        front.Click += (sender, e) => rig.Face(0);
+        front.Click += (sender, e) =>
+        {
+            rig.Face(0);
+            groundFeet();
+        };
         menu.Items.Add(front);
         var quit = new MenuItem { Header = "Jiggo beenden" };
         quit.Click += (sender, e) => window.Close();
@@ -201,7 +220,16 @@ internal static class JiggoDesktop
                     window.Close();
             }
         };
-        window.ShowDialog();
+        PropertyChangedEventHandler onWorkAreaChanged = (sender, e) =>
+        {
+            if (e.PropertyName != "WorkArea")
+                return;
+            area = SystemParameters.WorkArea;
+            dockToTaskbar(window.Left);
+        };
+        SystemParameters.StaticPropertyChanged += onWorkAreaChanged;
+        try { window.ShowDialog(); }
+        finally { SystemParameters.StaticPropertyChanged -= onWorkAreaChanged; }
     }
 
     [STAThread]

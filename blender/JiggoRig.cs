@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Media3D;
 
 internal enum JiggoPart : byte
@@ -17,12 +18,15 @@ internal enum JiggoPart : byte
 internal sealed class JiggoRig
 {
     public const double CameraWidth = 1.37;
+    public const double CameraTilt = 0.02;
 
     private const double DropWhileHeld = 0.086;
+    private static readonly double CameraUpLength = Math.Sqrt(1 + CameraTilt * CameraTilt);
     private static readonly Point3D RearGrip = new Point3D(0, 0.807, -0.247);
     private readonly Model3DGroup posingArm = new Model3DGroup();
     private readonly Model3DGroup prop = new Model3DGroup();
     private readonly List<DeformedPart> suspendedParts = new List<DeformedPart>();
+    private readonly List<MeshGeometry3D> legMeshes = new List<MeshGeometry3D>();
     private readonly AxisAngleRotation3D armLift = new AxisAngleRotation3D(new Vector3D(1, 0, 0), 0);
     private readonly AxisAngleRotation3D armTurn = new AxisAngleRotation3D(new Vector3D(0, 1, 0), 0);
     private readonly AxisAngleRotation3D face = new AxisAngleRotation3D(new Vector3D(0, 1, 0), -13);
@@ -78,8 +82,11 @@ internal sealed class JiggoRig
         }
         if (offset != null)
         {
-            suspendedParts.Add(new DeformedPart((MeshGeometry3D)piece.Geometry, offset,
+            var mesh = (MeshGeometry3D)piece.Geometry;
+            suspendedParts.Add(new DeformedPart(mesh, offset,
                 part == JiggoPart.Legs ? (Func<Point3D, Vector3D>)LegSwingOffset : null));
+            if (part == JiggoPart.Legs && mesh.Positions.Count > 0)
+                legMeshes.Add(mesh);
             Model.Children.Add(piece);
         }
         else
@@ -142,9 +149,28 @@ internal sealed class JiggoRig
     {
         var projected = viewRotation.Transform(RearGrip + LoopOffset(RearGrip));
         projected.Y -= DropWhileHeld;
+        return Project(projected, viewport);
+    }
+
+    public double TaskbarOffset(Size viewport, Matrix tilt)
+    {
+        if (legMeshes.Count == 0)
+            return 0;
+
+        // Ground the lowest sole after the 3D pose and the overlay's tilt.
+        Matrix3D pose = Model.Transform.Value;
+        double lowest = double.NegativeInfinity;
+        foreach (var mesh in legMeshes)
+            foreach (var vertex in mesh.Positions)
+                lowest = Math.Max(lowest, tilt.Transform(Project(pose.Transform(vertex), viewport)).Y);
+        return viewport.Height - lowest;
+    }
+
+    private static Point Project(Point3D point, Size viewport)
+    {
         double pixelsPerUnit = viewport.Width / CameraWidth;
-        return new Point(viewport.Width / 2 + projected.X * pixelsPerUnit,
-            viewport.Height / 2 - (projected.Y - projected.Z * 0.02) * pixelsPerUnit);
+        return new Point(viewport.Width / 2 + point.X * pixelsPerUnit,
+            viewport.Height / 2 - (point.Y - point.Z * CameraTilt) * pixelsPerUnit / CameraUpLength);
     }
 
     private static double WrapAngle(double angle)
